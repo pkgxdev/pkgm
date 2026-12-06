@@ -296,6 +296,12 @@ async function query_pkgx(
   set("PKGX_PANTRY_DIR");
   set("PKGX_DIST_URL");
   set("XDG_DATA_HOME");
+  set("HTTP_PROXY");
+  set("HTTPS_PROXY");
+  set("NO_PROXY");
+  set("http_proxy");
+  set("https_proxy");
+  set("no_proxy");
 
   const needs_sudo_backwards = install_prefix().string == "/usr/local";
   let cmd = needs_sudo_backwards ? "/usr/bin/sudo" : pkgx;
