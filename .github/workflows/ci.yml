@@ -60,6 +60,11 @@ jobs:
       - run: ./pkgm.ts i curl
       - run: ~/.local/bin/curl -L pkgx.sh
 
+      # https://github.com/pkgxdev/pkgm/pull/91
+      # proxy settings must reach pkgx: a dead proxy has to break an install
+      - run: "! HTTPS_PROXY=http://127.0.0.1:9 ./pkgm.ts i rg"
+      - run: ./pkgm.ts i rg
+
       - run: ./pkgm.ts shim semverator
       - run: ~/.local/bin/semverator validate 1.0.0
 
