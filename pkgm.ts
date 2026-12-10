@@ -1,4 +1,4 @@
-#!/usr/bin/env -S pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
+#!/usr/bin/env -S -u SUDO_HOME pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
 import {
   hooks,
   Installation,
@@ -310,7 +310,17 @@ async function query_pkgx(
       }
       cmd = pkgx;
     } else {
-      args.unshift("-u", Deno.env.get("SUDO_USER")!, pkgx);
+      // sudo-rs keeps the caller's HOME and sets SUDO_HOME to it, and pkgx
+      // prefers SUDO_HOME over HOME, so it would look in /root/.pkgx
+      args.unshift(
+        "-H",
+        "-u",
+        Deno.env.get("SUDO_USER")!,
+        "/usr/bin/env",
+        "-u",
+        "SUDO_HOME",
+        pkgx,
+      );
     }
   }
 
