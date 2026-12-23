@@ -172,7 +172,7 @@ jobs:
           out=$(sudo env PKGM_DEBUG=1 PATH="$shared:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum 2>&1)
           echo "$out"
           sudo rm "$shared/pkgx"
-          if echo "$out" | grep -q "not reachable"; then exit 1; fi
+          if grep -q "not reachable" <<<"$out"; then exit 1; fi
 
       - name: sudo install falls back when pkgx is unreachable as $SUDO_USER
         # Must be last — this step strips pkgx from every location the
