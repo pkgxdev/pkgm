@@ -1,4 +1,4 @@
-#!/usr/bin/env -S pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
+#!/usr/bin/env -S -u SUDO_HOME pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
 import {
   hooks,
   Installation,
@@ -24,7 +24,9 @@ function standardPath() {
       break;
     case "linux":
       homebrewPrefix = `/home/linuxbrew/.linuxbrew:${
-        Deno.env.get("HOME")
+        Deno.env.get(
+          "HOME",
+        )
       }/.linuxbrew`;
       break;
   }
@@ -88,7 +90,7 @@ if (parsedArgs.help || parsedArgs._[0] == "help") {
       {
         let all_success = true;
         for (const arg of args) {
-          if (!await uninstall(arg)) {
+          if (!(await uninstall(arg))) {
             all_success = false;
           }
         }
@@ -133,8 +135,8 @@ async function install(args: string[], basePath: string) {
   const pkgx = get_pkgx();
 
   const [json] = await query_pkgx(pkgx, args);
-  const pkg_prefixes = json.pkgs.map((x) =>
-    `${x.pkg.project}/v${x.pkg.version}`
+  const pkg_prefixes = json.pkgs.map(
+    (x) => `${x.pkg.project}/v${x.pkg.version}`,
   );
 
   // get the pkgx_dir this way as it is a) more reliable and b) the only way if
@@ -201,9 +203,10 @@ async function install(args: string[], basePath: string) {
   }
 
   if (
-    !Deno.env.get("PATH")?.split(":")?.includes(
-      new Path(basePath).join("bin").string,
-    )
+    !Deno.env
+      .get("PATH")
+      ?.split(":")
+      ?.includes(new Path(basePath).join("bin").string)
   ) {
     console.error(
       "%c! warning:",
@@ -283,7 +286,7 @@ async function query_pkgx(
   args = args.map((x) => `+${x}`);
 
   const env: Record<string, string> = {
-    "PATH": standardPath(),
+    PATH: standardPath(),
   };
   const set = (key: string) => {
     const x = Deno.env.get(key);
@@ -294,6 +297,12 @@ async function query_pkgx(
   set("PKGX_PANTRY_DIR");
   set("PKGX_DIST_URL");
   set("XDG_DATA_HOME");
+  set("HTTP_PROXY");
+  set("HTTPS_PROXY");
+  set("NO_PROXY");
+  set("http_proxy");
+  set("https_proxy");
+  set("no_proxy");
 
   const needs_sudo_backwards = install_prefix().string == "/usr/local";
   let cmd = needs_sudo_backwards ? "/usr/bin/sudo" : pkgx;
@@ -308,7 +317,17 @@ async function query_pkgx(
       }
       cmd = pkgx;
     } else {
-      args.unshift("-u", Deno.env.get("SUDO_USER")!, pkgx);
+      // sudo-rs keeps the caller's HOME and sets SUDO_HOME to it, and pkgx
+      // prefers SUDO_HOME over HOME, so it would look in /root/.pkgx
+      args.unshift(
+        "-H",
+        "-u",
+        Deno.env.get("SUDO_USER")!,
+        "/usr/bin/env",
+        "-u",
+        "SUDO_HOME",
+        pkgx,
+      );
     }
   }
 
@@ -317,8 +336,7 @@ async function query_pkgx(
     stdout: "piped",
     env,
     clearEnv: true,
-  })
-    .spawn();
+  }).spawn();
 
   const status = await proc.status;
 
@@ -329,22 +347,24 @@ async function query_pkgx(
   const out = await proc.output();
   const json = JSON.parse(new TextDecoder().decode(out.stdout));
 
-  const pkgs =
-    (json.pkgs as { path: string; project: string; version: string }[]).map(
-      (x) => {
-        return {
-          path: new Path(x.path),
-          pkg: { project: x.project, version: new SemVer(x.version) },
-        };
-      },
-    );
+  const pkgs = (
+    json.pkgs as { path: string; project: string; version: string }[]
+  ).map((x) => {
+    return {
+      path: new Path(x.path),
+      pkg: { project: x.project, version: new SemVer(x.version) },
+    };
+  });
   const pkg = pkgs.find((x) => `+${x.pkg.project}` == args[0])!;
-  return [{
-    pkg,
-    pkgs,
-    env: json.env,
-    runtime_env: json.runtime_env,
-  }, env];
+  return [
+    {
+      pkg,
+      pkgs,
+      env: json.env,
+      runtime_env: json.runtime_env,
+    },
+    env,
+  ];
 }
 
 async function mirror_directory(dst: string, src: string, prefix: string) {
@@ -466,10 +486,7 @@ async function create_v_symlinks(prefix: string) {
   }
 }
 
-function expand_runtime_env(
-  json: JsonResponse,
-  basePath: string,
-) {
+function expand_runtime_env(json: JsonResponse, basePath: string) {
   const { runtime_env, pkgs } = json;
 
   //FIXME this combines all runtime env which is strictly overkill
@@ -499,7 +516,11 @@ function expand_runtime_env(
 
   // DUMB but easiest way to fix a bug
   const rv2: Record<string, Record<string, string>> = {};
-  for (const { pkg: { project } } of json.pkgs) {
+  for (
+    const {
+      pkg: { project },
+    } of json.pkgs
+  ) {
     rv2[project] = rv;
   }
 
@@ -530,8 +551,8 @@ function get_pkgx() {
     if (existsSync(pkgx)) {
       const out = new Deno.Command(pkgx, { args: ["--version"] }).outputSync();
       const stdout = new TextDecoder().decode(out.stdout);
-      const match = stdout.match(/^pkgx (\d+.\d+)/);
-      if (!match || parseFloat(match[1]) < 2.4) {
+      const match = stdout.match(/^pkgx (\d+\.\d+\.\d+)/);
+      if (!match || new SemVer(match[1]).lt(new SemVer("2.4.0"))) {
         Deno.exit(1);
       }
       return pkgx;
@@ -542,7 +563,10 @@ function get_pkgx() {
 
 async function* ls() {
   for (
-    const path of [new Path("/usr/local/pkgs"), Path.home().join(".local/pkgs")]
+    const path of [
+      new Path("/usr/local/pkgs"),
+      Path.home().join(".local/pkgs"),
+    ]
   ) {
     if (!path.isDirectory()) continue;
     const dirs = [path];
@@ -561,8 +585,15 @@ async function* ls() {
 }
 
 async function uninstall(arg: string) {
-  let found: { project: string } | undefined =
-    (await hooks.usePantry().find(arg))?.[0];
+  let found: { project: string } | undefined;
+  try {
+    found = (await hooks.usePantry().find(arg))?.[0];
+  } catch {
+    console.error(
+      "%c pantry not found, trying to find package another way",
+      "color:blue",
+    );
+  }
   if (!found) {
     found = await plumbing.which(arg);
   }
@@ -676,8 +707,8 @@ async function outdated() {
   for (const { path, pkg } of pkgs) {
     const versions = await hooks.useInventory().get(pkg);
     // console.log(pkg, graph[pkg.project]);
-    const constrained_versions = versions.filter((x) =>
-      graph[pkg.project].satisfies(x) && x.gt(pkg.version)
+    const constrained_versions = versions.filter(
+      (x) => graph[pkg.project].satisfies(x) && x.gt(pkg.version),
     );
     if (constrained_versions.length) {
       console.log(
@@ -731,8 +762,8 @@ async function update() {
 
   for (const { pkg } of pkgs) {
     const versions = await hooks.useInventory().get(pkg);
-    const constrained_versions = versions.filter((x) =>
-      graph[pkg.project].satisfies(x) && x.gt(pkg.version)
+    const constrained_versions = versions.filter(
+      (x) => graph[pkg.project].satisfies(x) && x.gt(pkg.version),
     );
 
     if (constrained_versions.length) {
