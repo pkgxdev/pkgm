@@ -315,13 +315,13 @@ async function query_pkgx(
     clearEnv: true,
   }).spawn();
 
-  const status = await proc.status;
+  // read while waiting: past a pipe buffer `pkgx` blocks until we do
+  const out = await proc.output();
 
-  if (!status.success) {
-    Deno.exit(status.code);
+  if (!out.success) {
+    Deno.exit(out.code);
   }
 
-  const out = await proc.output();
   const json = JSON.parse(new TextDecoder().decode(out.stdout));
 
   const pkgs = (
@@ -668,42 +668,109 @@ function writable(path: string) {
 }
 
 async function outdated() {
-  const pkgs: Installation[] = [];
-  for await (const pkg of walk_pkgs(new Path("/usr/local/pkgs"))) {
-    pkgs.push(pkg);
-  }
-  for await (const pkg of walk_pkgs(Path.home().join(".local/pkgs"))) {
-    pkgs.push(pkg);
-  }
+  const pkgs = [
+    ...await installed(new Path("/usr/local/pkgs")),
+    ...await installed(Path.home().join(".local/pkgs")),
+  ];
 
-  const { pkgs: raw_graph } = await hydrate(
-    pkgs.map((x) => ({
-      project: x.pkg.project,
-      constraint: new semver.Range(`^${x.pkg.version}`),
-    })),
-  );
-  const graph: Record<string, semver.Range> = {};
-  for (const { project, constraint } of raw_graph) {
-    graph[project] = constraint;
-  }
-
-  for (const { path, pkg } of pkgs) {
-    const versions = await hooks.useInventory().get(pkg);
-    // console.log(pkg, graph[pkg.project]);
-    const constrained_versions = versions.filter(
-      (x) => graph[pkg.project].satisfies(x) && x.gt(pkg.version),
+  for (const { path, pkg, latest } of await newer_versions(pkgs)) {
+    console.log(
+      pkg.project,
+      "is outdated",
+      pkg.version,
+      "<",
+      latest,
+      `\x1b[2m${path}\x1b[22m`,
     );
-    if (constrained_versions.length) {
-      console.log(
-        pkg.project,
-        "is outdated",
-        pkg.version,
-        "<",
-        constrained_versions.slice(-1)[0],
-        `\x1b[2m${path}\x1b[22m`,
-      );
+  }
+}
+
+interface Command {
+  // the symlink’s target, or the stub’s `exec` line
+  runs: string;
+  stub?: string;
+}
+
+// what `bin` and `sbin` run out of `pkgs`
+function commands(prefix: Path): Map<Path, Command> {
+  const rv = new Map<Path, Command>();
+  for (const bin of ["bin", "sbin"]) {
+    const dir = prefix.join(bin);
+    if (!dir.isDirectory()) continue;
+    for (const { name, isFile, isSymlink } of Deno.readDirSync(dir.string)) {
+      const path = dir.join(name);
+      let cmd: Command;
+      if (isSymlink) {
+        cmd = { runs: Deno.readLinkSync(path.string) };
+        // our stubs are small, and anything we can’t read isn’t one
+      } else if (isFile) {
+        const { size, mode } = Deno.statSync(path.string);
+        if (size > 65536 || !(mode! & 0o004)) continue;
+        const stub = Deno.readTextFileSync(path.string);
+        cmd = { runs: stub.trimEnd().split("\n").pop()!, stub };
+      } else {
+        continue;
+      }
+      if (cmd.runs.includes(`${prefix.join("pkgs")}/`)) rv.set(path, cmd);
     }
   }
+  return rv;
+}
+
+function runs(cmd: Command, pkg: Installation) {
+  return cmd.runs.includes(`${pkg.path}/`);
+}
+
+// an older version kept beside a newer compatible one is not outdated, unless
+// it is what a command the newer one also ships still runs
+async function installed(root: Path) {
+  const all: Installation[] = [];
+  for await (const pkg of walk_pkgs(root)) all.push(pkg);
+
+  const prefix = root.parent();
+  const linked = commands(prefix);
+
+  return all.filter((old) => {
+    const range = new semver.Range(`^${old.pkg.version}`);
+    const newer = all.filter((x) =>
+      x.pkg.project == old.pkg.project && x.pkg.version.gt(old.pkg.version) &&
+      range.satisfies(x.pkg.version)
+    );
+    return newer.length == 0 ||
+      [...linked].some(([path, cmd]) =>
+        runs(cmd, old) &&
+        newer.some((x) => x.path.join(path.relative({ to: prefix })).exists())
+      );
+  });
+}
+
+// the packages with a newer version that their dependents also accept
+async function newer_versions(pkgs: Installation[]) {
+  // one at a time: two majors of a project have no common range
+  const limits: Record<string, semver.Range[]> = {};
+  for (const { pkg } of pkgs) {
+    const { pkgs: graph } = await hydrate([{
+      project: pkg.project,
+      constraint: new semver.Range(`^${pkg.version}`),
+    }]);
+    for (const { project, constraint } of graph) {
+      (limits[project] ??= []).push(constraint);
+    }
+  }
+
+  const rv = [];
+  for (const { path, pkg } of pkgs) {
+    // a limit the installed version doesn't meet belongs to another major
+    const wanted = [
+      new semver.Range(`^${pkg.version}`),
+      ...(limits[pkg.project] ?? []).filter((c) => c.satisfies(pkg.version)),
+    ];
+    const newer = (await hooks.useInventory().get(pkg)).filter((x) =>
+      x.gt(pkg.version) && wanted.every((c) => c.satisfies(x))
+    );
+    if (newer.length) rv.push({ path, pkg, latest: newer.slice(-1)[0] });
+  }
+  return rv;
 }
 
 async function* walk_pkgs(root: Path) {
@@ -725,47 +792,35 @@ async function* walk_pkgs(root: Path) {
 }
 
 async function update() {
-  const pkgs: Installation[] = [];
-  for await (const pkg of walk_pkgs(install_prefix().join("pkgs"))) {
-    pkgs.push(pkg);
+  const prefix = install_prefix();
+  const root = prefix.join("pkgs");
+  const found = await newer_versions(await installed(root));
+  if (found.length == 0) return;
+
+  // `install` links whatever it installed last, so what’s in use goes last
+  const before = commands(prefix);
+  const in_use = (pkg: Installation) =>
+    +[...before.values()].some((cmd) => runs(cmd, pkg));
+  found.sort((a, b) => in_use(a) - in_use(b) || a.latest.compare(b.latest));
+
+  // one at a time: `pkgx` can’t resolve two majors of a project together
+  for (const { pkg, latest } of found) {
+    console.log("updating:", root.join(pkg.project).string, "to", `${latest}`);
+    await install([`${pkg.project}=${latest}`], prefix.string);
   }
 
-  const { pkgs: raw_graph } = await hydrate(
-    pkgs.map((x) => ({
-      project: x.pkg.project,
-      constraint: new semver.Range(`^${x.pkg.version}`),
-    })),
-  );
-  const graph: Record<string, semver.Range> = {};
-  for (const { project, constraint } of raw_graph) {
-    graph[project] = constraint;
-  }
-
-  const update_list = [];
-
-  for (const { pkg } of pkgs) {
-    const versions = await hooks.useInventory().get(pkg);
-    const constrained_versions = versions.filter(
-      (x) => graph[pkg.project].satisfies(x) && x.gt(pkg.version),
-    );
-
-    if (constrained_versions.length) {
-      const pkgspec = `${pkg.project}=${constrained_versions.slice(-1)[0]}`;
-      update_list.push(pkgspec);
+  // put back the commands that ran something we didn’t update
+  for (const [path, cmd] of before) {
+    if (found.some((x) => runs(cmd, x))) continue;
+    // remove first: writing through a symlink would overwrite the package
+    Deno.removeSync(path.string);
+    if (cmd.stub) {
+      Deno.writeTextFileSync(path.string, cmd.stub);
+      Deno.chmodSync(path.string, 0o755);
+    } else {
+      Deno.symlinkSync(cmd.runs, path.string);
     }
   }
-
-  for (const pkgspec of update_list) {
-    const pkg = utils.pkg.parse(pkgspec);
-    console.log(
-      "updating:",
-      new Path("/usr/local/pkgs").join(pkg.project),
-      "to",
-      pkg.constraint.single(),
-    );
-  }
-
-  await install(update_list, install_prefix().string);
 }
 
 function install_prefix() {
