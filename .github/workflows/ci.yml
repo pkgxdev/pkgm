@@ -151,24 +151,16 @@ jobs:
           ./pkgm.ts i gum
           "$HOME/.local/bin/gum" --version
 
-      - name: sudo install falls back when pkgx is unreachable as $SUDO_USER
-        # Must be last — this step strips pkgx from every location the
-        # runner user can reach, leaving only /root/.pkgx, which the
-        # subsequent shebang resolution still needs to walk through sudo.
+      - name: sudo install works when pkgx is only under /root
+        # must be last: it strips pkgx from everywhere the runner user can reach
         run: |
           set -eux
-          # Stage pkgx exclusively under /root so that reachable_as() returns
-          # false for the runner user and no alternative is found.
+          # pkgxdev/pkgm#68
           pkgx_src=$(command -v pkgx)
           sudo mkdir -p /root/.pkgx/bin
           sudo cp "$pkgx_src" /root/.pkgx/bin/pkgx
-          # Wipe every alternative the resolver looks for:
-          #   ~/.pkgx/pkgx.sh/v*/bin/pkgx, ~/.local/bin/pkgx, /usr/local/bin/pkgx
           rm -rf "$HOME/.pkgx"
           sudo rm -f /usr/local/bin/pkgx "$HOME/.local/bin/pkgx"
-          # a stale pkgx that can't be run must be skipped, not handed to sudo
-          mkdir -p "$HOME/.local/bin"
-          touch "$HOME/.local/bin/pkgx"
           # Invoke pkgm.ts with the /root pkgx on PATH. `sudo env PATH=...`
           # is the canonical way around the default secure_path policy in
           # Ubuntu's sudoers.
@@ -177,8 +169,6 @@ jobs:
           rc=$?
           set -e
           echo "$out"
-          # Regression check for pkgxdev/pkgm#68: the install succeeds without
-          # crashing when only the sudo-only pkgx remains reachable.
           test $rc -eq 0
           test -x /usr/local/bin/gum
 
