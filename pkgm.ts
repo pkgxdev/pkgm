@@ -1036,11 +1036,13 @@ function apply_manifest(
 
   const pending = new Map(Object.entries(set));
   const removing = new Set(remove);
-  const key_re = /^\s*"([^"]+)"\s*=/;
+  // TOML keys may be double-quoted, single-quoted or bare
+  const key_re = /^\s*(?:"([^"]+)"|'([^']+)'|([\w-]+))\s*=/;
 
   const out: string[] = [];
   for (const line of text.split("\n")) {
-    const project = line.match(key_re)?.[1];
+    const key = line.match(key_re);
+    const project = key?.[1] ?? key?.[2] ?? key?.[3];
     if (project && removing.has(project)) continue;
     if (project && pending.has(project)) {
       out.push(`"${project}" = "${pending.get(project)}"`);

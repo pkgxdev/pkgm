@@ -278,6 +278,16 @@ jobs:
             echo "curl.se was not removed"; cat "$MANIFEST"; exit 1
           fi
 
+      # a hand-edit may quote the key either way
+      - name: uninstall drops a single-quoted entry
+        run: |
+          set -eux
+          ./pkgm.ts i curl
+          sed -i.bak "s/^\"curl.se\"/'curl.se'/" "$MANIFEST"
+          grep -q "^'curl.se'" "$MANIFEST"
+          ./pkgm.ts rm curl
+          if grep -q "^'curl.se'" "$MANIFEST"; then cat "$MANIFEST"; exit 1; fi
+
       # issue #88: conflicting transitive deps must never surface as an uncaught
       # exception — in either install order.
       - name: node then uv keeps outdated/update alive
