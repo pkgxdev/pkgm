@@ -1,4 +1,4 @@
-#!/usr/bin/env -S pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
+#!/usr/bin/env -S -u SUDO_HOME pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
 import {
   hooks,
   Installation,
@@ -43,8 +43,9 @@ const parsedArgs = parseArgs(Deno.args, {
     v: "version",
     h: "help",
     p: "pin",
+    f: "force",
   },
-  boolean: ["help", "version", "pin"],
+  boolean: ["help", "version", "pin", "force"],
 });
 
 if (parsedArgs.help || parsedArgs._[0] == "help") {
@@ -296,6 +297,12 @@ async function query_pkgx(
   set("PKGX_PANTRY_DIR");
   set("PKGX_DIST_URL");
   set("XDG_DATA_HOME");
+  set("HTTP_PROXY");
+  set("HTTPS_PROXY");
+  set("NO_PROXY");
+  set("http_proxy");
+  set("https_proxy");
+  set("no_proxy");
 
   const isRoot = Deno.uid() == 0;
   const sudoUser = Deno.env.get("SUDO_USER");
@@ -313,11 +320,18 @@ async function query_pkgx(
       const reachable = pkgx_reachable_as(pkgx, sudoUser);
       if (reachable) {
         cmd = "/usr/bin/sudo";
-        cmd_args = ["-u", sudoUser, "--", reachable, ...args];
-        // Override HOME, or pkgx will cache back under /root/ where sudoUser
-        // can't reach it on the next invocation.
-        const home = user_home(sudoUser);
-        if (home) env.HOME = home;
+        // -H, or pkgx caches back under /root; and sudo-rs keeps SUDO_HOME,
+        // which pkgx prefers over HOME
+        cmd_args = [
+          "-H",
+          "-u",
+          sudoUser,
+          "/usr/bin/env",
+          "-u",
+          "SUDO_HOME",
+          reachable,
+          ...args,
+        ];
       } else if (Deno.env.get("PKGM_DEBUG")) {
         console.error(
           `pkgm: \`pkgx\` at ${pkgx} is not reachable as ${sudoUser}; running it as root`,
@@ -529,8 +543,19 @@ function expand_runtime_env(json: JsonResponse, basePath: string) {
 }
 
 function symlink_with_overwrite(src: string, dst: string) {
-  if (existsSync(dst) && Deno.lstatSync(dst).isSymlink) {
-    Deno.removeSync(dst);
+  try {
+    const stat = Deno.lstatSync(dst);
+    if (stat.isSymlink) {
+      Deno.removeSync(dst);
+    } else if (parsedArgs.force) {
+      Deno.removeSync(dst);
+    } else {
+      throw new Error(
+        `refusing to overwrite non-symlink at: ${dst} (use --force to override)`,
+      );
+    }
+  } catch (e) {
+    if (!(e instanceof Deno.errors.NotFound)) throw e;
   }
   Deno.symlinkSync(src, dst);
 }
@@ -847,51 +872,39 @@ function user_home(user: string): string | undefined {
 }
 
 function pkgx_reachable_as(current: string, user: string): string | undefined {
-  if (reachable_as(current, user)) return current;
-
+  const candidates = [current];
   const home = user_home(user);
   if (home) {
-    // Versioned pkgx.sh layout: ~/.pkgx/pkgx.sh/v<x.y.z>/bin/pkgx — pick the highest.
+    // Versioned pkgx.sh layout: ~/.pkgx/pkgx.sh/v<x.y.z>/bin/pkgx — highest first.
     const root = join(home, ".pkgx/pkgx.sh");
-    if (existsSync(root)) {
-      let best: { v: SemVer; path: string } | undefined;
-      try {
-        if (Deno.statSync(root).isDirectory) {
-          for (const entry of Deno.readDirSync(root)) {
-            if (!entry.isDirectory || !entry.name.startsWith("v")) continue;
-            try {
-              const v = new SemVer(entry.name.slice(1));
-              const path = join(root, entry.name, "bin/pkgx");
-              if (!existsSync(path)) continue;
-              if (!best || v.gt(best.v)) best = { v, path };
-            } catch { /* skip malformed version dir */ }
-          }
-        }
-      } catch {
-        // Ignore unreadable/non-directory pkgx.sh roots and fall back to other locations.
+    const versioned: { v: SemVer; path: string }[] = [];
+    try {
+      for (const entry of Deno.readDirSync(root)) {
+        if (!entry.isDirectory || !entry.name.startsWith("v")) continue;
+        try {
+          const v = new SemVer(entry.name.slice(1));
+          versioned.push({ v, path: join(root, entry.name, "bin/pkgx") });
+        } catch { /* skip malformed version dir */ }
       }
-      if (best) return best.path;
+    } catch {
+      // no pkgx.sh there, or unreadable: try the other locations
     }
-    const local = join(home, ".local/bin/pkgx");
-    if (existsSync(local)) return local;
+    versioned.sort((a, b) => a.v.gt(b.v) ? -1 : 1);
+    candidates.push(...versioned.map((x) => x.path));
+    candidates.push(join(home, ".local/bin/pkgx"));
   }
-  if (existsSync("/usr/local/bin/pkgx")) return "/usr/local/bin/pkgx";
-  return undefined;
+  candidates.push("/usr/local/bin/pkgx");
+  return candidates.find((path) => reachable_as(path, user));
 }
 
-function reachable_as(p: string, user: string): boolean {
-  // Conservative heuristic: private home dirs are typically mode 700, so a
-  // path under another user's home is unreachable. System paths and the
-  // user's own home are assumed reachable.
-  const home = user_home(user);
-  if (home && (p === home || p.startsWith(`${home}/`))) return true;
-
-  if (p === "/root" || p.startsWith("/root/")) return false;
-  if (p === "/var/root" || p.startsWith("/var/root/")) return false;
-
-  if (p.match(/^\/(home|Users)\/([^/]+)(?:\/|$)/)) return false;
-
-  return true;
+// ask as that user: a path says nothing about permissions, shared installs or
+// whether the file can be run
+function reachable_as(path: string, user: string): boolean {
+  return new Deno.Command("/usr/bin/sudo", {
+    args: ["-u", user, "/bin/test", "-f", path, "-a", "-x", path],
+    stdout: "null",
+    stderr: "null",
+  }).outputSync().success;
 }
 
 function dev_stub_text(selfpath: string, bin_prefix: string, name: string) {
