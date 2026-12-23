@@ -79,8 +79,9 @@ brew rm pkgm || sudo rm /usr/local/bin/pkgm
 
 # Intricacies
 
-1. Packages are installed via `pkgx` to `~/.pkgx`
-2. We then `sudo` hard-link them to `/usr/local/pkgs`
+1. Packages are installed via `pkgx` to `~/.pkgx`. Under `sudo` that is root’s
+   `~/.pkgx`, so your user can’t modify what gets installed system-wide
+2. We then hard-link them to `/usr/local/pkgs` (or `~/.local/pkgs`)
 3. We then symlink the hard-links to `/usr/local`
 
 # Advantages Over Homebrew

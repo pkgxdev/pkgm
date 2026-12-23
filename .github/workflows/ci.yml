@@ -126,31 +126,25 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pkgxdev/setup@v4
 
-      - name: sudo install drops privileges and overrides HOME
+      # sudo keeps HOME on macOS; do the same here
+      - name: a sudo install is owned by root and stays out of the user's home
+        timeout-minutes: 10
         run: |
           set -eux
-          # marker to scope ownership checks to files created by this install
           touch /tmp/pkgm-sudo-marker
-          sudo ./pkgm.ts i hyperfine
-          test -x /usr/local/bin/hyperfine
-          # HOME override: the installed package must not land under /root/.pkgx
-          # (root's own bootstrap of deno there is fine). We scope the check to
-          # paths newer than the marker.
-          created_under_root=$(sudo find /root/.pkgx -newer /tmp/pkgm-sudo-marker -path '*/hyperfine*' -print 2>/dev/null || true)
-          if [ -n "$created_under_root" ]; then
-            echo "::error::pkgx cached under /root/.pkgx — HOME override failed"
-            echo "$created_under_root"
-            exit 1
-          fi
-          # Privilege drop: nothing newly created under ~/.pkgx should be
-          # owned by root. Any root-owned file here means pkgx ran as root
-          # despite SUDO_USER being set.
-          owned_by_root=$(sudo find "$HOME/.pkgx" -newer /tmp/pkgm-sudo-marker -user root -print 2>/dev/null || true)
-          if [ -n "$owned_by_root" ]; then
-            echo "::error::pkgx cache files created as root under \$HOME/.pkgx:"
-            echo "$owned_by_root"
-            exit 1
-          fi
+          # a strict umask must not make the install unreadable to others
+          umask 077
+          PKGX_DIR="$HOME/.pkgx" pkgx +hyperfine true
+          sudo -E env PKGX_DIR="$HOME/.pkgx" ./pkgm.ts i hyperfine openssl.org dev
+          umask 022
+          test -z "$(find /usr/local/pkgs ! -user root -print)"
+          # the dev bottle ships a script only its owner can read
+          test -z "$(sudo find /usr/local/pkgs -type f ! -perm -004 -print)"
+          test -z "$(sudo find "$HOME" -newer /tmp/pkgm-sudo-marker -user root ! -name deno.lock -print)"
+          mkdir -p /tmp/pkgm-private/inside && chmod 700 /tmp/pkgm-private
+          (cd /tmp/pkgm-private/inside && sudo -u nobody /usr/local/bin/hyperfine --version)
+          sudo -u nobody /usr/local/bin/openssl version
+          if sudo grep -rIl ~root/.pkgx /usr/local/bin; then exit 1; fi
 
       # issue #76: a dangling symlink where a link goes must be replaced
       - name: install replaces a dangling symlink
@@ -162,53 +156,16 @@ jobs:
           ./pkgm.ts i gum
           "$HOME/.local/bin/gum" --version
 
-      # a shared install under /home isn't private just because of its path.
-      # the wrapper records who pkgm runs it as
-      - name: a shared pkgx counts as reachable
+      - name: sudo install works when pkgx is only under /root
+        # must be last: it strips pkgx from everywhere the runner user can reach
         run: |
           set -eux
-          shared=/home/linuxbrew/.linuxbrew/bin
-          sudo mkdir -p "$shared"
-          sudo tee "$shared/pkgx" >/dev/null <<EOF
-          #!/bin/sh
-          case "\$*" in *--json=v1*) id -un >>/tmp/shared-pkgx.log ;; esac
-          exec $(command -v pkgx) "\$@"
-          EOF
-          sudo chmod 755 "$shared/pkgx"
-          sudo env PATH="$shared:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum
-          sudo rm "$shared/pkgx"
-          test "$(sort -u /tmp/shared-pkgx.log)" = "$(id -un)"
-
-      - name: an unreachable pkgx is replaced by one the user can run
-        run: |
-          set -eux
-          sudo mkdir -p /root/.pkgx/bin "$HOME/.local/bin"
-          sudo cp "$(command -v pkgx)" /root/.pkgx/bin/pkgx
-          cp "$(command -v pkgx)" "$HOME/.local/bin/pkgx"
-          touch /tmp/pkgm-replace-marker
-          out=$(sudo env PKGM_DEBUG=1 PATH="/root/.pkgx/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum 2>&1)
-          echo "$out"
-          if grep -q "not reachable" <<<"$out"; then exit 1; fi
-          test -z "$(sudo find "$HOME/.pkgx" -newer /tmp/pkgm-replace-marker -user root)"
-
-      - name: sudo install falls back when pkgx is unreachable as $SUDO_USER
-        # Must be last — this step strips pkgx from every location the
-        # runner user can reach, leaving only /root/.pkgx, which the
-        # subsequent shebang resolution still needs to walk through sudo.
-        run: |
-          set -eux
-          # Stage pkgx exclusively under /root so that reachable_as() returns
-          # false for the runner user and no alternative is found.
+          # pkgxdev/pkgm#68
           pkgx_src=$(command -v pkgx)
           sudo mkdir -p /root/.pkgx/bin
           sudo cp "$pkgx_src" /root/.pkgx/bin/pkgx
-          # Wipe every alternative the resolver looks for:
-          #   ~/.pkgx/pkgx.sh/v*/bin/pkgx, ~/.local/bin/pkgx, /usr/local/bin/pkgx
           rm -rf "$HOME/.pkgx"
           sudo rm -f /usr/local/bin/pkgx "$HOME/.local/bin/pkgx"
-          # a stale pkgx that can't be run must be skipped, not handed to sudo
-          mkdir -p "$HOME/.local/bin"
-          touch "$HOME/.local/bin/pkgx"
           # Invoke pkgm.ts with the /root pkgx on PATH. `sudo env PATH=...`
           # is the canonical way around the default secure_path policy in
           # Ubuntu's sudoers.
@@ -217,7 +174,30 @@ jobs:
           rc=$?
           set -e
           echo "$out"
-          # Regression check for pkgxdev/pkgm#68: the install succeeds without
-          # crashing when only the sudo-only pkgx remains reachable.
           test $rc -eq 0
           test -x /usr/local/bin/gum
+
+  sudo-install-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pkgxdev/setup@v4
+
+      - name: a sudo install is owned by root and stays out of the user's home
+        timeout-minutes: 10
+        run: |
+          set -eux
+          touch /tmp/pkgm-sudo-marker
+          # a strict umask must not make the install unreadable to others
+          umask 077
+          PKGX_DIR="$HOME/.pkgx" pkgx +hyperfine true
+          sudo -E env PKGX_DIR="$HOME/.pkgx" ./pkgm.ts i hyperfine openssl.org dev
+          umask 022
+          test -z "$(find /usr/local/pkgs ! -user root -print)"
+          # the dev bottle ships a script only its owner can read
+          test -z "$(sudo find /usr/local/pkgs -type f ! -perm -004 -print)"
+          test -z "$(sudo find "$HOME" -newer /tmp/pkgm-sudo-marker -user root ! -name deno.lock -print)"
+          mkdir -p /tmp/pkgm-private/inside && chmod 700 /tmp/pkgm-private
+          (cd /tmp/pkgm-private/inside && sudo -u nobody /usr/local/bin/hyperfine --version)
+          sudo -u nobody /usr/local/bin/openssl version
+          if sudo grep -rIl ~root/.pkgx /usr/local/bin; then exit 1; fi
