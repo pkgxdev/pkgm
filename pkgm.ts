@@ -304,35 +304,50 @@ async function query_pkgx(
   set("https_proxy");
   set("no_proxy");
 
-  const needs_sudo_backwards = install_prefix().string == "/usr/local";
-  let cmd = needs_sudo_backwards ? "/usr/bin/sudo" : pkgx;
-  if (needs_sudo_backwards) {
-    if (!Deno.env.get("SUDO_USER")) {
-      if (Deno.uid() == 0) {
+  const isRoot = Deno.uid() == 0;
+  const sudoUser = Deno.env.get("SUDO_USER");
+  const prefix = install_prefix().string;
+  const isSystemPrefix = prefix == "/usr/local";
+
+  let cmd = pkgx;
+  let cmd_args = args;
+
+  if (isSystemPrefix) {
+    if (isRoot && sudoUser) {
+      // Drop privileges so pkgx writes its cache as the invoking user, not root.
+      // But only if pkgx is reachable from sudoUser — otherwise the inner sudo
+      // aborts with "unable to execute …: Permission denied" (pkgxdev/pkgm#68).
+      const reachable = pkgx_reachable_as(pkgx, sudoUser);
+      if (reachable) {
+        cmd = "/usr/bin/sudo";
+        // -H, or pkgx caches back under /root; and sudo-rs keeps SUDO_HOME,
+        // which pkgx prefers over HOME
+        cmd_args = [
+          "-H",
+          "-u",
+          sudoUser,
+          "/usr/bin/env",
+          "-u",
+          "SUDO_HOME",
+          reachable,
+          ...args,
+        ];
+      } else if (Deno.env.get("PKGM_DEBUG")) {
         console.error(
-          "%cwarning",
-          "color:yellow",
-          "installing as root; installing via `sudo` is preferred",
+          `pkgm: \`pkgx\` at ${pkgx} is not reachable as ${sudoUser}; running it as root`,
         );
       }
-      cmd = pkgx;
-    } else {
-      // sudo-rs keeps the caller's HOME and sets SUDO_HOME to it, and pkgx
-      // prefers SUDO_HOME over HOME, so it would look in /root/.pkgx
-      args.unshift(
-        "-H",
-        "-u",
-        Deno.env.get("SUDO_USER")!,
-        "/usr/bin/env",
-        "-u",
-        "SUDO_HOME",
-        pkgx,
+    } else if (isRoot) {
+      console.error(
+        "%cwarning",
+        "color:yellow",
+        "installing as root; installing via `sudo` is preferred",
       );
     }
   }
 
   const proc = new Deno.Command(cmd, {
-    args: [...args, "--json=v1"],
+    args: [...cmd_args, "--json=v1"],
     stdout: "piped",
     env,
     clearEnv: true,
@@ -550,11 +565,7 @@ function get_pkgx() {
     const pkgx = join(path, "pkgx");
     if (existsSync(pkgx)) {
       const out = new Deno.Command(pkgx, { args: ["--version"] }).outputSync();
-      const stdout = new TextDecoder().decode(out.stdout);
-      const match = stdout.match(/^pkgx (\d+\.\d+\.\d+)/);
-      if (!match || new SemVer(match[1]).lt(new SemVer("2.4.0"))) {
-        Deno.exit(1);
-      }
+      if (!new_enough(out.stdout)) Deno.exit(1);
       return pkgx;
     }
   }
@@ -792,6 +803,110 @@ function install_prefix() {
   } else {
     return Path.home().join(".local");
   }
+}
+
+function user_home_from_passwd(user: string): string | undefined {
+  try {
+    const passwd = Deno.readTextFileSync("/etc/passwd");
+    for (const line of passwd.split("\n")) {
+      if (!line || line.startsWith("#")) continue;
+      const fields = line.split(":");
+      if (fields[0] === user) return fields[5] || undefined;
+    }
+  } catch {
+    // Ignore unreadable or absent passwd database and fall back to other lookups.
+  }
+
+  return undefined;
+}
+
+function user_home_from_dscl(user: string): string | undefined {
+  if (!existsSync("/usr/bin/dscl")) return undefined;
+
+  try {
+    const out = new Deno.Command("/usr/bin/dscl", {
+      args: [".", "-read", `/Users/${user}`, "NFSHomeDirectory"],
+    }).outputSync();
+    if (!out.success) return undefined;
+
+    const line = new TextDecoder().decode(out.stdout).trim();
+    const prefix = "NFSHomeDirectory:";
+    if (!line.startsWith(prefix)) return undefined;
+
+    const home = line.slice(prefix.length).trim();
+    return home || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function user_home(user: string): string | undefined {
+  // Prefer getent where available, but fall back to passwd parsing and macOS
+  // dscl so HOME can still be resolved when dropping privileges on systems
+  // without getent.
+  const getent = existsSync("/usr/bin/getent")
+    ? "/usr/bin/getent"
+    : existsSync("/bin/getent")
+    ? "/bin/getent"
+    : undefined;
+
+  if (getent) {
+    try {
+      const out = new Deno.Command(getent, {
+        args: ["passwd", user],
+      }).outputSync();
+      if (out.success) {
+        const fields = new TextDecoder().decode(out.stdout).trim().split(":");
+        if (fields[5]) return fields[5];
+      }
+    } catch {
+      // Ignore getent lookup failures and try portable fallbacks below.
+    }
+  }
+
+  return user_home_from_passwd(user) ?? user_home_from_dscl(user);
+}
+
+function pkgx_reachable_as(current: string, user: string): string | undefined {
+  const candidates = [current];
+  const home = user_home(user);
+  if (home) {
+    // Versioned pkgx.sh layout: ~/.pkgx/pkgx.sh/v<x.y.z>/bin/pkgx — highest first.
+    const root = join(home, ".pkgx/pkgx.sh");
+    const versioned: { v: SemVer; path: string }[] = [];
+    try {
+      for (const entry of Deno.readDirSync(root)) {
+        if (!entry.isDirectory || !entry.name.startsWith("v")) continue;
+        try {
+          const v = new SemVer(entry.name.slice(1));
+          versioned.push({ v, path: join(root, entry.name, "bin/pkgx") });
+        } catch { /* skip malformed version dir */ }
+      }
+    } catch {
+      // no pkgx.sh there, or unreadable: try the other locations
+    }
+    versioned.sort((a, b) => a.v.gt(b.v) ? -1 : 1);
+    candidates.push(...versioned.map((x) => x.path));
+    candidates.push(join(home, ".local/bin/pkgx"));
+  }
+  candidates.push("/usr/local/bin/pkgx");
+  return candidates.find((path) => usable_as(path, user));
+}
+
+// run it as that user: a path says nothing about permissions, shared installs,
+// or whether it is a pkgx we can use
+function usable_as(path: string, user: string): boolean {
+  const out = new Deno.Command("/usr/bin/sudo", {
+    args: ["-H", "-u", user, path, "--version"],
+    stderr: "null",
+  }).outputSync();
+  return out.success && new_enough(out.stdout);
+}
+
+function new_enough(version_output: Uint8Array): boolean {
+  const match = new TextDecoder().decode(version_output)
+    .match(/^pkgx (\d+\.\d+\.\d+)/);
+  return !!match && new SemVer(match[1]).gte(new SemVer("2.4.0"));
 }
 
 function dev_stub_text(selfpath: string, bin_prefix: string, name: string) {
