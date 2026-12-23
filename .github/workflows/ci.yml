@@ -182,3 +182,13 @@ jobs:
           # crashing when only the sudo-only pkgx remains reachable.
           test $rc -eq 0
           test -x /usr/local/bin/gum
+
+      # issue #76: a dangling symlink where a link goes must be replaced
+      - name: install replaces a dangling symlink
+        run: |
+          set -eux
+          rm -rf "$HOME/.local" "$XDG_CONFIG_HOME/pkgm"
+          mkdir -p "$HOME/.local/bin"
+          ln -s /nonexistent "$HOME/.local/bin/gum"
+          ./pkgm.ts i gum
+          "$HOME/.local/bin/gum" --version
