@@ -152,6 +152,16 @@ jobs:
             exit 1
           fi
 
+      # issue #76: a dangling symlink where a link goes must be replaced
+      - name: install replaces a dangling symlink
+        run: |
+          set -eux
+          rm -rf "$HOME/.local"
+          mkdir -p "$HOME/.local/bin"
+          ln -s /nonexistent "$HOME/.local/bin/gum"
+          ./pkgm.ts i gum
+          "$HOME/.local/bin/gum" --version
+
       - name: sudo install falls back when pkgx is unreachable as $SUDO_USER
         # The fallback it tests is pkgxdev/pkgm#84, which is not merged yet, so
         # this step cannot pass on main. Drop continue-on-error when #84 lands.
@@ -182,13 +192,3 @@ jobs:
           # crashing when only the sudo-only pkgx remains reachable.
           test $rc -eq 0
           test -x /usr/local/bin/gum
-
-      # issue #76: a dangling symlink where a link goes must be replaced
-      - name: install replaces a dangling symlink
-        run: |
-          set -eux
-          rm -rf "$HOME/.local" "$XDG_CONFIG_HOME/pkgm"
-          mkdir -p "$HOME/.local/bin"
-          ln -s /nonexistent "$HOME/.local/bin/gum"
-          ./pkgm.ts i gum
-          "$HOME/.local/bin/gum" --version
