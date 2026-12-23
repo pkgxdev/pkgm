@@ -79,6 +79,57 @@ jobs:
       - run: ./pkgm.ts update
       - run: pkgx semverator satisfies '>=1.19' "$(hyperfine --version | cut -f 2 -d ' ')"
 
+      # the old version left behind is not outdated, and nothing to update is fine
+      - run: out=$(./pkgm.ts outdated) && ! grep hyperfine <<<"$out"
+      - run: ./pkgm.ts update
+
+      # two majors side by side have no common range (#88)
+      - run: ./pkgm.ts i node@20 && ./pkgm.ts i node@22
+      - run: ./pkgm.ts outdated && ./pkgm.ts update
+      - run: ./pkgm.ts uninstall node
+
+      # an old version that is the one linked is still outdated
+      - run: ./pkgm.ts i hyperfine@1.18
+      - run: out=$(./pkgm.ts outdated) && grep hyperfine <<<"$out"
+      - run: ./pkgm.ts update && pkgx semverator satisfies '>=1.19' "$(~/.local/bin/hyperfine --version | cut -f 2 -d ' ')"
+
+      # updating one major must not change which one runs
+      - run: ./pkgm.ts i node=20.19.0 && ./pkgm.ts i node@22
+      - run: ./pkgm.ts update && [[ $(~/.local/bin/node --version) = v22* ]]
+      - run: ./pkgm.ts ls | grep 'nodejs\.org/v20' | grep -v 'v20\.19\.0'
+      - run: ./pkgm.ts uninstall node
+
+      # update can be limited by command or project name, and by version line
+      - run: ./pkgm.ts i hyperfine@1.18 node=20.19.0
+      - run: "! ./pkgm.ts update nope"
+      - run: "! ./pkgm.ts update node@18"
+      - run: ./pkgm.ts update node@20 && ./pkgm.ts ls | grep 'nodejs\.org/v20' | grep -v 'v20\.19\.0'
+      - run: out=$(./pkgm.ts outdated) && grep hyperfine <<<"$out"
+      - run: ./pkgm.ts update crates.io/hyperfine && out=$(./pkgm.ts outdated) && ! grep hyperfine <<<"$out"
+      - run: ./pkgm.ts uninstall node
+
+      # a version in the name is a ceiling, and other versions stay put
+      - run: ./pkgm.ts i node=20.18.0 && ./pkgm.ts i node=20.19.0
+      - run: ./pkgm.ts update node@20.18 && [[ $(~/.local/bin/node --version) = v20.19.0 ]]
+      - run: ./pkgm.ts ls | grep 'nodejs\.org/v20\.18\.[1-9]'
+      - run: test "$(./pkgm.ts ls | grep -c 'nodejs\.org/v20\.')" = 3
+      - run: ./pkgm.ts uninstall node
+
+      # pkgx output bigger than a pipe buffer must not deadlock
+      - timeout-minutes: 3
+        run: |
+          mkdir -p /tmp/big/x.org/v1.0.0
+          cat > /tmp/big/pkgx <<'EOF'
+          #!/bin/sh
+          [ "$1" = --version ] && exec echo pkgx 2.11.2
+          pad=$(head -c 300000 /dev/zero | tr '\0' a)
+          printf '{"pkgs":[{"path":"/tmp/big/x.org/v1.0.0","project":"x.org","version":"1.0.0"}],"env":{},"runtime_env":{},"pad":"%s"}' "$pad"
+          EOF
+          chmod +x /tmp/big/pkgx
+          real=$(command -v pkgx)
+          PATH="/tmp/big:$PATH" "$real" --quiet deno^2.1 run -A --ext=ts ./pkgm.ts i x.org
+          rm -rf ~/.local/pkgs/x.org
+
       # the update left two versions installed; uninstall must remove both
       - run: ./pkgm.ts uninstall hyperfine
       - run: test ! -e ~/.local/bin/hyperfine && test ! -d ~/.local/pkgs/crates.io/hyperfine
