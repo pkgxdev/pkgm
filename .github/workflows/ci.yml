@@ -128,6 +128,7 @@ jobs:
 
       # sudo keeps HOME on macOS; do the same here
       - name: a sudo install is owned by root and stays out of the user's home
+        timeout-minutes: 10
         run: |
           set -eux
           touch /tmp/pkgm-sudo-marker
@@ -140,7 +141,8 @@ jobs:
           # the dev bottle ships a script only its owner can read
           test -z "$(sudo find /usr/local/pkgs -type f ! -perm -004 -print)"
           test -z "$(sudo find "$HOME" -newer /tmp/pkgm-sudo-marker -user root ! -name deno.lock -print)"
-          sudo -u nobody /usr/local/bin/hyperfine --version
+          mkdir -p /tmp/pkgm-private/inside && chmod 700 /tmp/pkgm-private
+          (cd /tmp/pkgm-private/inside && sudo -u nobody /usr/local/bin/hyperfine --version)
           sudo -u nobody /usr/local/bin/openssl version
           if sudo grep -rIl ~root/.pkgx /usr/local/bin; then exit 1; fi
 
@@ -182,6 +184,7 @@ jobs:
       - uses: pkgxdev/setup@v4
 
       - name: a sudo install is owned by root and stays out of the user's home
+        timeout-minutes: 10
         run: |
           set -eux
           touch /tmp/pkgm-sudo-marker
@@ -194,6 +197,7 @@ jobs:
           # the dev bottle ships a script only its owner can read
           test -z "$(sudo find /usr/local/pkgs -type f ! -perm -004 -print)"
           test -z "$(sudo find "$HOME" -newer /tmp/pkgm-sudo-marker -user root ! -name deno.lock -print)"
-          sudo -u nobody /usr/local/bin/hyperfine --version
+          mkdir -p /tmp/pkgm-private/inside && chmod 700 /tmp/pkgm-private
+          (cd /tmp/pkgm-private/inside && sudo -u nobody /usr/local/bin/hyperfine --version)
           sudo -u nobody /usr/local/bin/openssl version
           if sudo grep -rIl ~root/.pkgx /usr/local/bin; then exit 1; fi

@@ -788,6 +788,8 @@ function dev_stub_text(selfpath: string, bin_prefix: string, name: string) {
 dev_check() {
   [ -x /usr/local/bin/dev ] || return 1
   local d="$PWD"
+  # from a directory we can't read, $PWD is empty and dirname never reaches /
+  case "$d" in /*) ;; *) return 1 ;; esac
   until [ "$d" = / ]; do
     if [ -f "${datadir()}/pkgx/dev/$d/dev.pkgx.activated" ]; then
       echo $d
