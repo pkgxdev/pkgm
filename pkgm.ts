@@ -565,11 +565,7 @@ function get_pkgx() {
     const pkgx = join(path, "pkgx");
     if (existsSync(pkgx)) {
       const out = new Deno.Command(pkgx, { args: ["--version"] }).outputSync();
-      const stdout = new TextDecoder().decode(out.stdout);
-      const match = stdout.match(/^pkgx (\d+\.\d+\.\d+)/);
-      if (!match || new SemVer(match[1]).lt(new SemVer("2.4.0"))) {
-        Deno.exit(1);
-      }
+      if (!new_enough(out.stdout)) Deno.exit(1);
       return pkgx;
     }
   }
@@ -894,17 +890,23 @@ function pkgx_reachable_as(current: string, user: string): string | undefined {
     candidates.push(join(home, ".local/bin/pkgx"));
   }
   candidates.push("/usr/local/bin/pkgx");
-  return candidates.find((path) => reachable_as(path, user));
+  return candidates.find((path) => usable_as(path, user));
 }
 
-// ask as that user: a path says nothing about permissions, shared installs or
-// whether the file can be run
-function reachable_as(path: string, user: string): boolean {
-  return new Deno.Command("/usr/bin/sudo", {
-    args: ["-u", user, "/bin/test", "-f", path, "-a", "-x", path],
-    stdout: "null",
+// run it as that user: a path says nothing about permissions, shared installs,
+// or whether it is a pkgx we can use
+function usable_as(path: string, user: string): boolean {
+  const out = new Deno.Command("/usr/bin/sudo", {
+    args: ["-H", "-u", user, path, "--version"],
     stderr: "null",
-  }).outputSync().success;
+  }).outputSync();
+  return out.success && new_enough(out.stdout);
+}
+
+function new_enough(version_output: Uint8Array): boolean {
+  const match = new TextDecoder().decode(version_output)
+    .match(/^pkgx (\d+\.\d+\.\d+)/);
+  return !!match && new SemVer(match[1]).gte(new SemVer("2.4.0"));
 }
 
 function dev_stub_text(selfpath: string, bin_prefix: string, name: string) {

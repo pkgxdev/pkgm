@@ -162,17 +162,34 @@ jobs:
           ./pkgm.ts i gum
           "$HOME/.local/bin/gum" --version
 
-      # a shared install under /home isn't private just because of its path
+      # a shared install under /home isn't private just because of its path.
+      # the wrapper records who pkgm runs it as
       - name: a shared pkgx counts as reachable
         run: |
           set -eux
           shared=/home/linuxbrew/.linuxbrew/bin
           sudo mkdir -p "$shared"
-          sudo cp "$(command -v pkgx)" "$shared/pkgx"
-          out=$(sudo env PKGM_DEBUG=1 PATH="$shared:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum 2>&1)
-          echo "$out"
+          sudo tee "$shared/pkgx" >/dev/null <<EOF
+          #!/bin/sh
+          case "\$*" in *--json=v1*) id -un >>/tmp/shared-pkgx.log ;; esac
+          exec $(command -v pkgx) "\$@"
+          EOF
+          sudo chmod 755 "$shared/pkgx"
+          sudo env PATH="$shared:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum
           sudo rm "$shared/pkgx"
+          test "$(sort -u /tmp/shared-pkgx.log)" = "$(id -un)"
+
+      - name: an unreachable pkgx is replaced by one the user can run
+        run: |
+          set -eux
+          sudo mkdir -p /root/.pkgx/bin "$HOME/.local/bin"
+          sudo cp "$(command -v pkgx)" /root/.pkgx/bin/pkgx
+          cp "$(command -v pkgx)" "$HOME/.local/bin/pkgx"
+          touch /tmp/pkgm-replace-marker
+          out=$(sudo env PKGM_DEBUG=1 PATH="/root/.pkgx/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum 2>&1)
+          echo "$out"
           if grep -q "not reachable" <<<"$out"; then exit 1; fi
+          test -z "$(sudo find "$HOME/.pkgx" -newer /tmp/pkgm-replace-marker -user root)"
 
       - name: sudo install falls back when pkgx is unreachable as $SUDO_USER
         # Must be last — this step strips pkgx from every location the
