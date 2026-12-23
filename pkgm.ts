@@ -378,6 +378,13 @@ async function mirror_directory(dst: string, src: string, prefix: string) {
         }
         await Deno.copyFile(sourcePath, targetPath);
       }
+      // some bottles ship files only their owner can read, and under `sudo`
+      // that owner is root
+      if (dst.startsWith("/usr/local/")) {
+        const mode = fileInfo.mode! & 0o7777;
+        const readable = mode | 0o444 | (mode & 0o100 ? 0o111 : 0);
+        if (readable != mode) await Deno.chmod(targetPath, readable);
+      }
     } else if (fileInfo.isSymlink) {
       // Recreate symlink in the target directory
       const linkTarget = await Deno.readLink(sourcePath);
