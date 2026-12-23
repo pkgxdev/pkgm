@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: denolib/setup-deno@v2
+      - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
       - run: deno fmt --check .
@@ -59,6 +59,11 @@ jobs:
       # https://github.com/pkgxdev/pkgm/issues/24
       - run: ./pkgm.ts i curl
       - run: ~/.local/bin/curl -L pkgx.sh
+
+      # https://github.com/pkgxdev/pkgm/pull/91
+      # proxy settings must reach pkgx: a dead proxy has to break an install
+      - run: "! HTTPS_PROXY=http://127.0.0.1:9 ./pkgm.ts i rg"
+      - run: ./pkgm.ts i rg
 
       - run: ./pkgm.ts shim semverator
       - run: ~/.local/bin/semverator validate 1.0.0
@@ -143,11 +148,10 @@ jobs:
           touch /tmp/pkgm-sudo-marker
           sudo ./pkgm.ts i hyperfine
           test -x /usr/local/bin/hyperfine
-          # HOME override: pkgx must not have created anything under /root/.pkgx
-          # during this install. We scope the check to paths newer than the
-          # marker so a pre-existing /root/.pkgx from the runner image or
-          # setup action does not cause a false failure.
-          created_under_root=$(sudo find /root/.pkgx -newer /tmp/pkgm-sudo-marker -print 2>/dev/null || true)
+          # HOME override: the installed package must not land under /root/.pkgx
+          # (root's own bootstrap of deno there is fine). We scope the check to
+          # paths newer than the marker.
+          created_under_root=$(sudo find /root/.pkgx -newer /tmp/pkgm-sudo-marker -path '*/hyperfine*' -print 2>/dev/null || true)
           if [ -n "$created_under_root" ]; then
             echo "::error::pkgx cached under /root/.pkgx — HOME override failed"
             echo "$created_under_root"
@@ -162,6 +166,45 @@ jobs:
             echo "$owned_by_root"
             exit 1
           fi
+
+      # issue #76: a dangling symlink where a link goes must be replaced
+      - name: install replaces a dangling symlink
+        run: |
+          set -eux
+          rm -rf "$HOME/.local"
+          mkdir -p "$HOME/.local/bin"
+          ln -s /nonexistent "$HOME/.local/bin/gum"
+          ./pkgm.ts i gum
+          "$HOME/.local/bin/gum" --version
+
+      # a shared install under /home isn't private just because of its path.
+      # the wrapper records who pkgm runs it as
+      - name: a shared pkgx counts as reachable
+        run: |
+          set -eux
+          shared=/home/linuxbrew/.linuxbrew/bin
+          sudo mkdir -p "$shared"
+          sudo tee "$shared/pkgx" >/dev/null <<EOF
+          #!/bin/sh
+          case "\$*" in *--json=v1*) id -un >>/tmp/shared-pkgx.log ;; esac
+          exec $(command -v pkgx) "\$@"
+          EOF
+          sudo chmod 755 "$shared/pkgx"
+          sudo env PATH="$shared:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum
+          sudo rm "$shared/pkgx"
+          test "$(sort -u /tmp/shared-pkgx.log)" = "$(id -un)"
+
+      - name: an unreachable pkgx is replaced by one the user can run
+        run: |
+          set -eux
+          sudo mkdir -p /root/.pkgx/bin "$HOME/.local/bin"
+          sudo cp "$(command -v pkgx)" /root/.pkgx/bin/pkgx
+          cp "$(command -v pkgx)" "$HOME/.local/bin/pkgx"
+          touch /tmp/pkgm-replace-marker
+          out=$(sudo env PKGM_DEBUG=1 PATH="/root/.pkgx/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./pkgm.ts i gum 2>&1)
+          echo "$out"
+          if grep -q "not reachable" <<<"$out"; then exit 1; fi
+          test -z "$(sudo find "$HOME/.pkgx" -newer /tmp/pkgm-replace-marker -user root)"
 
       - name: sudo install falls back when pkgx is unreachable as $SUDO_USER
         # Must be last — this step strips pkgx from every location the
@@ -178,6 +221,9 @@ jobs:
           #   ~/.pkgx/pkgx.sh/v*/bin/pkgx, ~/.local/bin/pkgx, /usr/local/bin/pkgx
           rm -rf "$HOME/.pkgx"
           sudo rm -f /usr/local/bin/pkgx "$HOME/.local/bin/pkgx"
+          # a stale pkgx that can't be run must be skipped, not handed to sudo
+          mkdir -p "$HOME/.local/bin"
+          touch "$HOME/.local/bin/pkgx"
           # Invoke pkgm.ts with the /root pkgx on PATH. `sudo env PATH=...`
           # is the canonical way around the default secure_path policy in
           # Ubuntu's sudoers.

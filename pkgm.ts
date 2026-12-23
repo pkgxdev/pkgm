@@ -1,4 +1,4 @@
-#!/usr/bin/env -S pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
+#!/usr/bin/env -S -u SUDO_HOME pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev
 import {
   hooks,
   Installation,
@@ -61,8 +61,9 @@ const parsedArgs = parseArgs(Deno.args, {
     v: "version",
     h: "help",
     p: "pin",
+    f: "force",
   },
-  boolean: ["help", "version", "pin"],
+  boolean: ["help", "version", "pin", "force"],
 });
 
 if (parsedArgs.help || parsedArgs._[0] == "help") {
@@ -326,37 +327,57 @@ async function query_pkgx(
   set("PKGX_PANTRY_DIR");
   set("PKGX_DIST_URL");
   set("XDG_DATA_HOME");
+  set("HTTP_PROXY");
+  set("HTTPS_PROXY");
+  set("NO_PROXY");
+  set("http_proxy");
+  set("https_proxy");
+  set("no_proxy");
 
-  const needs_sudo_backwards = install_prefix().string == "/usr/local";
-  let cmd = needs_sudo_backwards ? "/usr/bin/sudo" : pkgx;
-  if (needs_sudo_backwards) {
-    const sudo_user = Deno.env.get("SUDO_USER");
-    if (!sudo_user) {
-      if (Deno.uid() == 0) {
+  const isRoot = Deno.uid() == 0;
+  const sudoUser = Deno.env.get("SUDO_USER");
+  const prefix = install_prefix().string;
+  const isSystemPrefix = prefix == "/usr/local";
+
+  let cmd = pkgx;
+  let cmd_args = args;
+
+  if (isSystemPrefix) {
+    if (isRoot && sudoUser) {
+      // Drop privileges so pkgx writes its cache as the invoking user, not root.
+      // But only if pkgx is reachable from sudoUser — otherwise the inner sudo
+      // aborts with "unable to execute …: Permission denied" (pkgxdev/pkgm#68).
+      const reachable = pkgx_reachable_as(pkgx, sudoUser);
+      if (reachable) {
+        cmd = "/usr/bin/sudo";
+        // -H, or pkgx caches back under /root; and sudo-rs keeps SUDO_HOME,
+        // which pkgx prefers over HOME
+        cmd_args = [
+          "-H",
+          "-u",
+          sudoUser,
+          "/usr/bin/env",
+          "-u",
+          "SUDO_HOME",
+          reachable,
+          ...args,
+        ];
+      } else if (Deno.env.get("PKGM_DEBUG")) {
         console.error(
-          "%cwarning",
-          "color:yellow",
-          "installing as root; installing via `sudo` is preferred",
+          `pkgm: \`pkgx\` at ${pkgx} is not reachable as ${sudoUser}; running it as root`,
         );
       }
-      cmd = pkgx;
-    } else if (reachable_as(pkgx, sudo_user)) {
-      // drop privileges so pkgx writes its cache as the invoking user, and point
-      // HOME at their home so it doesn’t cache back under /root/ where they
-      // couldn’t reach it on the next invocation.
-      const home = user_home(sudo_user);
-      if (home) env.HOME = home;
-      args.unshift("-u", sudo_user, pkgx);
-    } else {
-      // pkgx lives somewhere the unprivileged user can’t execute it (e.g. only
-      // under /root/.pkgx). dropping privileges would abort with “Permission
-      // denied”, so run it as root instead (pkgxdev/pkgm#68).
-      cmd = pkgx;
+    } else if (isRoot) {
+      console.error(
+        "%cwarning",
+        "color:yellow",
+        "installing as root; installing via `sudo` is preferred",
+      );
     }
   }
 
   const proc = new Deno.Command(cmd, {
-    args: [...args, "--json=v1"],
+    args: [...cmd_args, "--json=v1"],
     stdout: "piped",
     env,
     clearEnv: true,
@@ -389,34 +410,6 @@ async function query_pkgx(
     },
     env,
   ];
-}
-
-// home directory of the invoking (pre-sudo) user, so pkgx caches under their
-// tree rather than /root/. getent is the portable lookup on Linux; on macOS it
-// is absent, but the /root/.pkgx scenario this guards against doesn’t arise
-// there in practice, so a missing home (→ no override) is fine.
-function user_home(user: string): string | undefined {
-  try {
-    const out = new Deno.Command("/usr/bin/getent", {
-      args: ["passwd", user],
-    }).outputSync();
-    if (!out.success) return undefined;
-    const fields = new TextDecoder().decode(out.stdout).trim().split(":");
-    return fields[5] || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-// can `user` execute the binary at `p`? private home dirs are typically mode
-// 700, so a path under another user’s home is unreachable; system paths and the
-// user’s own home are assumed reachable. used to decide whether dropping
-// privileges to `user` would leave pkgx unrunnable (pkgxdev/pkgm#68).
-function reachable_as(p: string, user: string): boolean {
-  if (p.startsWith("/root/")) return user === "root";
-  const m = p.match(/^\/home\/([^/]+)\//);
-  if (m) return m[1] === user;
-  return true;
 }
 
 async function mirror_directory(dst: string, src: string, prefix: string) {
@@ -580,17 +573,19 @@ function expand_runtime_env(json: JsonResponse, basePath: string) {
 }
 
 function symlink_with_overwrite(src: string, dst: string) {
-  // existsSync follows symlinks, so a *broken* one reads as absent and the
-  // create below then fails with EEXIST (e.g. libpng’s `.la` symlinks during a
-  // re-mirror). lstat sees the link itself; remove any symlink, broken or not.
-  let stat;
   try {
-    stat = Deno.lstatSync(dst);
-  } catch {
-    stat = undefined;
-  }
-  if (stat?.isSymlink) {
-    Deno.removeSync(dst);
+    const stat = Deno.lstatSync(dst);
+    if (stat.isSymlink) {
+      Deno.removeSync(dst);
+    } else if (parsedArgs.force) {
+      Deno.removeSync(dst);
+    } else {
+      throw new Error(
+        `refusing to overwrite non-symlink at: ${dst} (use --force to override)`,
+      );
+    }
+  } catch (e) {
+    if (!(e instanceof Deno.errors.NotFound)) throw e;
   }
   Deno.symlinkSync(src, dst);
 }
@@ -600,11 +595,7 @@ function get_pkgx() {
     const pkgx = join(path, "pkgx");
     if (existsSync(pkgx)) {
       const out = new Deno.Command(pkgx, { args: ["--version"] }).outputSync();
-      const stdout = new TextDecoder().decode(out.stdout);
-      const match = stdout.match(/^pkgx (\d+\.\d+\.\d+)/);
-      if (!match || new SemVer(match[1]).lt(new SemVer("2.4.0"))) {
-        Deno.exit(1);
-      }
+      if (!new_enough(out.stdout)) Deno.exit(1);
       return pkgx;
     }
   }
@@ -1169,6 +1160,110 @@ async function record_install(prefix: Path, args: string[]) {
       }`,
     );
   }
+}
+
+function user_home_from_passwd(user: string): string | undefined {
+  try {
+    const passwd = Deno.readTextFileSync("/etc/passwd");
+    for (const line of passwd.split("\n")) {
+      if (!line || line.startsWith("#")) continue;
+      const fields = line.split(":");
+      if (fields[0] === user) return fields[5] || undefined;
+    }
+  } catch {
+    // Ignore unreadable or absent passwd database and fall back to other lookups.
+  }
+
+  return undefined;
+}
+
+function user_home_from_dscl(user: string): string | undefined {
+  if (!existsSync("/usr/bin/dscl")) return undefined;
+
+  try {
+    const out = new Deno.Command("/usr/bin/dscl", {
+      args: [".", "-read", `/Users/${user}`, "NFSHomeDirectory"],
+    }).outputSync();
+    if (!out.success) return undefined;
+
+    const line = new TextDecoder().decode(out.stdout).trim();
+    const prefix = "NFSHomeDirectory:";
+    if (!line.startsWith(prefix)) return undefined;
+
+    const home = line.slice(prefix.length).trim();
+    return home || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function user_home(user: string): string | undefined {
+  // Prefer getent where available, but fall back to passwd parsing and macOS
+  // dscl so HOME can still be resolved when dropping privileges on systems
+  // without getent.
+  const getent = existsSync("/usr/bin/getent")
+    ? "/usr/bin/getent"
+    : existsSync("/bin/getent")
+    ? "/bin/getent"
+    : undefined;
+
+  if (getent) {
+    try {
+      const out = new Deno.Command(getent, {
+        args: ["passwd", user],
+      }).outputSync();
+      if (out.success) {
+        const fields = new TextDecoder().decode(out.stdout).trim().split(":");
+        if (fields[5]) return fields[5];
+      }
+    } catch {
+      // Ignore getent lookup failures and try portable fallbacks below.
+    }
+  }
+
+  return user_home_from_passwd(user) ?? user_home_from_dscl(user);
+}
+
+function pkgx_reachable_as(current: string, user: string): string | undefined {
+  const candidates = [current];
+  const home = user_home(user);
+  if (home) {
+    // Versioned pkgx.sh layout: ~/.pkgx/pkgx.sh/v<x.y.z>/bin/pkgx — highest first.
+    const root = join(home, ".pkgx/pkgx.sh");
+    const versioned: { v: SemVer; path: string }[] = [];
+    try {
+      for (const entry of Deno.readDirSync(root)) {
+        if (!entry.isDirectory || !entry.name.startsWith("v")) continue;
+        try {
+          const v = new SemVer(entry.name.slice(1));
+          versioned.push({ v, path: join(root, entry.name, "bin/pkgx") });
+        } catch { /* skip malformed version dir */ }
+      }
+    } catch {
+      // no pkgx.sh there, or unreadable: try the other locations
+    }
+    versioned.sort((a, b) => a.v.gt(b.v) ? -1 : 1);
+    candidates.push(...versioned.map((x) => x.path));
+    candidates.push(join(home, ".local/bin/pkgx"));
+  }
+  candidates.push("/usr/local/bin/pkgx");
+  return candidates.find((path) => usable_as(path, user));
+}
+
+// run it as that user: a path says nothing about permissions, shared installs,
+// or whether it is a pkgx we can use
+function usable_as(path: string, user: string): boolean {
+  const out = new Deno.Command("/usr/bin/sudo", {
+    args: ["-H", "-u", user, path, "--version"],
+    stderr: "null",
+  }).outputSync();
+  return out.success && new_enough(out.stdout);
+}
+
+function new_enough(version_output: Uint8Array): boolean {
+  const match = new TextDecoder().decode(version_output)
+    .match(/^pkgx (\d+\.\d+\.\d+)/);
+  return !!match && new SemVer(match[1]).gte(new SemVer("2.4.0"));
 }
 
 function dev_stub_text(selfpath: string, bin_prefix: string, name: string) {
