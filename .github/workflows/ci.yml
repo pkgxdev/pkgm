@@ -133,7 +133,8 @@ jobs:
           touch /tmp/pkgm-sudo-marker
           # a strict umask must not make the install unreadable to others
           umask 077
-          sudo --preserve-env=HOME ./pkgm.ts i hyperfine openssl.org dev
+          PKGX_DIR="$HOME/.pkgx" pkgx +hyperfine true
+          sudo -E env PKGX_DIR="$HOME/.pkgx" ./pkgm.ts i hyperfine openssl.org dev
           umask 022
           test -z "$(find /usr/local/pkgs ! -user root -print)"
           # the dev bottle ships a script only its owner can read
@@ -186,7 +187,8 @@ jobs:
           touch /tmp/pkgm-sudo-marker
           # a strict umask must not make the install unreadable to others
           umask 077
-          sudo ./pkgm.ts i hyperfine openssl.org dev
+          PKGX_DIR="$HOME/.pkgx" pkgx +hyperfine true
+          sudo -E env PKGX_DIR="$HOME/.pkgx" ./pkgm.ts i hyperfine openssl.org dev
           umask 022
           test -z "$(find /usr/local/pkgs ! -user root -print)"
           # the dev bottle ships a script only its owner can read

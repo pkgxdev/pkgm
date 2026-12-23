@@ -1,5 +1,5 @@
 #!/bin/sh
-//usr/bin/env true; unset SUDO_HOME; if [ "$(id -u)" = 0 ] && [ -n "$SUDO_USER" ]; then HOME=~root; export HOME; umask 022; unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME DENO_DIR; fi; exec pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev "$0" "$@"
+//usr/bin/env true; unset SUDO_HOME; if [ "$(id -u)" = 0 ] && [ -n "$SUDO_USER" ]; then HOME=~root; export HOME; umask 022; unset PKGX_DIR PKGX_PANTRY_DIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME DENO_DIR; fi; exec pkgx --quiet deno^2.1 run --ext=ts --allow-sys=uid --allow-run --allow-env --allow-read --allow-write --allow-ffi --allow-net=dist.pkgx.dev "$0" "$@"
 
 // under `sudo` everything runs with root’s own home: files are hardlinked from
 // the pkgx cache into /usr/local, so the cache must belong to root
