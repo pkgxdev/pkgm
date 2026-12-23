@@ -36,6 +36,9 @@ $ pkgm update
 
 $ sudo pkgm update
 # ^^ updates /usr/local packages to latest versions
+
+$ pkgm update node
+# ^^ updates only node, by command or project name; `node@22` only the 22.x line
 ```
 
 > [!TIP]

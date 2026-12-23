@@ -110,7 +110,7 @@ if (parsedArgs.help || parsedArgs._[0] == "help") {
     case "up":
     case "update":
     case "upgrade":
-      await update();
+      await update(args);
       break;
 
     case "pin":
@@ -791,10 +791,44 @@ async function* walk_pkgs(root: Path) {
   }
 }
 
-async function update() {
+// the installed packages `names` refer to, by project or command name
+async function select(names: string[], root: Path) {
+  const all: Installation[] = [];
+  for await (const pkg of walk_pkgs(root)) all.push(pkg);
+
+  const rv: Installation[] = [];
+  for (const name of names) {
+    const { project, constraint } = utils.pkg.parse(name);
+    const projects = (await hooks.usePantry().find(project))
+      .map((x) => x.project);
+    const matched = all.filter(({ pkg }) =>
+      (pkg.project == project || projects.includes(pkg.project)) &&
+      constraint.satisfies(pkg.version)
+    );
+    if (matched.length == 0) {
+      console.error(`not installed: ${name}`);
+      Deno.exit(1);
+    }
+    rv.push(...matched);
+  }
+  return rv;
+}
+
+async function update(names: string[]) {
   const prefix = install_prefix();
   const root = prefix.join("pkgs");
-  const found = await newer_versions(await installed(root));
+  const named = await select(names, root);
+
+  // resolve everything, so dependents still limit what a named package takes
+  let found = await newer_versions(await installed(root));
+  if (names.length) {
+    found = found.filter(({ pkg }) =>
+      named.some((x) =>
+        x.pkg.project == pkg.project &&
+        new semver.Range(`^${x.pkg.version}`).satisfies(pkg.version)
+      )
+    );
+  }
   if (found.length == 0) return;
 
   // `install` links whatever it installed last, so what’s in use goes last

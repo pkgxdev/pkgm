@@ -99,6 +99,15 @@ jobs:
       - run: ./pkgm.ts ls | grep 'nodejs\.org/v20' | grep -v 'v20\.19\.0'
       - run: ./pkgm.ts uninstall node
 
+      # update can be limited by command or project name, and by version line
+      - run: ./pkgm.ts i hyperfine@1.18 node=20.19.0
+      - run: "! ./pkgm.ts update nope"
+      - run: "! ./pkgm.ts update node@18"
+      - run: ./pkgm.ts update node@20 && ./pkgm.ts ls | grep 'nodejs\.org/v20' | grep -v 'v20\.19\.0'
+      - run: out=$(./pkgm.ts outdated) && grep hyperfine <<<"$out"
+      - run: ./pkgm.ts update crates.io/hyperfine && out=$(./pkgm.ts outdated) && ! grep hyperfine <<<"$out"
+      - run: ./pkgm.ts uninstall node
+
       # pkgx output bigger than a pipe buffer must not deadlock
       - timeout-minutes: 3
         run: |
