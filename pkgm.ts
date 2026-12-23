@@ -726,8 +726,10 @@ function runs(cmd: Command, pkg: Installation) {
 async function installed(root: Path) {
   const all: Installation[] = [];
   for await (const pkg of walk_pkgs(root)) all.push(pkg);
+  return current(all, root.parent());
+}
 
-  const prefix = root.parent();
+function current(all: Installation[], prefix: Path) {
   const linked = commands(prefix);
 
   return all.filter((old) => {
@@ -745,7 +747,13 @@ async function installed(root: Path) {
 }
 
 // the packages with a newer version that their dependents also accept
-async function newer_versions(pkgs: Installation[]) {
+// a package to update, and the version its name on the command line allows
+type Target = Installation & { cap?: semver.Range };
+
+async function newer_versions(
+  pkgs: Installation[],
+  targets: Target[] = pkgs,
+) {
   // one at a time: two majors of a project have no common range
   const limits: Record<string, semver.Range[]> = {};
   for (const { pkg } of pkgs) {
@@ -759,11 +767,12 @@ async function newer_versions(pkgs: Installation[]) {
   }
 
   const rv = [];
-  for (const { path, pkg } of pkgs) {
+  for (const { path, pkg, cap } of targets) {
     // a limit the installed version doesn't meet belongs to another major
     const wanted = [
       new semver.Range(`^${pkg.version}`),
       ...(limits[pkg.project] ?? []).filter((c) => c.satisfies(pkg.version)),
+      ...(cap ? [cap] : []),
     ];
     const newer = (await hooks.useInventory().get(pkg)).filter((x) =>
       x.gt(pkg.version) && wanted.every((c) => c.satisfies(x))
@@ -796,7 +805,7 @@ async function select(names: string[], root: Path) {
   const all: Installation[] = [];
   for await (const pkg of walk_pkgs(root)) all.push(pkg);
 
-  const rv: Installation[] = [];
+  const rv: Target[] = [];
   for (const name of names) {
     const { project, constraint } = utils.pkg.parse(name);
     const projects = (await hooks.usePantry().find(project))
@@ -809,7 +818,10 @@ async function select(names: string[], root: Path) {
       console.error(`not installed: ${name}`);
       Deno.exit(1);
     }
-    rv.push(...matched);
+    rv.push(
+      ...current(matched, root.parent())
+        .map((x) => ({ ...x, cap: constraint })),
+    );
   }
   return rv;
 }
@@ -817,18 +829,11 @@ async function select(names: string[], root: Path) {
 async function update(names: string[]) {
   const prefix = install_prefix();
   const root = prefix.join("pkgs");
-  const named = await select(names, root);
+  const named = names.length ? await select(names, root) : undefined;
 
-  // resolve everything, so dependents still limit what a named package takes
-  let found = await newer_versions(await installed(root));
-  if (names.length) {
-    found = found.filter(({ pkg }) =>
-      named.some((x) =>
-        x.pkg.project == pkg.project &&
-        new semver.Range(`^${x.pkg.version}`).satisfies(pkg.version)
-      )
-    );
-  }
+  // limits come from everything, so dependents still hold a named package back
+  const all = await installed(root);
+  const found = await newer_versions(all, named ?? all);
   if (found.length == 0) return;
 
   // `install` links whatever it installed last, so what’s in use goes last

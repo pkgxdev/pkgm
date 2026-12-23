@@ -108,6 +108,13 @@ jobs:
       - run: ./pkgm.ts update crates.io/hyperfine && out=$(./pkgm.ts outdated) && ! grep hyperfine <<<"$out"
       - run: ./pkgm.ts uninstall node
 
+      # a version in the name is a ceiling, and other versions stay put
+      - run: ./pkgm.ts i node=20.18.0 && ./pkgm.ts i node=20.19.0
+      - run: ./pkgm.ts update node@20.18 && [[ $(~/.local/bin/node --version) = v20.19.0 ]]
+      - run: ./pkgm.ts ls | grep 'nodejs\.org/v20\.18\.[1-9]'
+      - run: test "$(./pkgm.ts ls | grep -c 'nodejs\.org/v20\.')" = 3
+      - run: ./pkgm.ts uninstall node
+
       # pkgx output bigger than a pipe buffer must not deadlock
       - timeout-minutes: 3
         run: |
