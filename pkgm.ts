@@ -619,6 +619,7 @@ async function uninstall(arg: string) {
       const resolved_path = root.join(leaf);
       if (set.has(resolved_path.string)) continue;
       if (!resolved_path.exists()) continue;
+      set.add(resolved_path.string);
       if (isDirectory) {
         dirs.push(resolved_path);
       } else {
