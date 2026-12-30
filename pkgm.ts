@@ -184,7 +184,12 @@ async function install(args: string[], basePath: string) {
       if (!existsSync(bin_prefix)) continue;
 
       for await (const entry of Deno.readDir(bin_prefix)) {
-        if (!entry.isFile) continue;
+        // on linux a bare link (`python3 -> python3.15`) runs without the env,
+        // so it can't load its libraries. not on macos, where a script can't be
+        // a `#!` interpreter
+        const linked = Deno.build.os == "linux" && entry.isSymlink &&
+          existsSync(join(bin_prefix, entry.name), { isFile: true });
+        if (!entry.isFile && !linked) continue;
 
         const to_stub = join(dst, bin, entry.name);
 

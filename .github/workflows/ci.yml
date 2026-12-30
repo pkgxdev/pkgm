@@ -169,12 +169,18 @@ jobs:
           ./pkgm.ts i spotify_player
           spotify_player --version
 
+      # `python3` is a link to `python3.x`, and has to find libpython too
+      - run: ./pkgm.ts i python.org
+      - run: ~/.local/bin/python3 -c 'import ssl'
+      - run: printf '#!%s\nimport ssl\n' "$HOME/.local/bin/python3" >s.py && chmod +x s.py && ./s.py
+
   # Validates `sudo pkgm install` behaviour fixed in 2b33f20:
   #  - privilege drop so pkgx cache stays owned by $SUDO_USER, not root
   #  - HOME override so the cache lands under the invoking user's tree
   #  - fallback to running pkgx as root when it lives under /root/.pkgx
   #    and is therefore unreachable to $SUDO_USER (pkgxdev/pkgm#68)
   # Linux-only: the /root/.pkgx scenario doesn't arise on macOS in practice.
+
   sudo-install:
     runs-on: ubuntu-latest
     steps:
